@@ -12,9 +12,10 @@ import (
 var log_id uint64
 
 type Tx struct {
-	ctx		context.Context
-	tx		*sql.Tx
-	log_id	uint64
+	ctx				context.Context
+	tx				*sql.Tx
+	log_id			uint64
+	after_commit	[]func()
 }
 
 func NewTx(ctx context.Context) (*Tx, error){
@@ -56,6 +57,17 @@ func (t *Tx) Rollback() error {
 	return t.finish(operation, t.tx.Rollback())
 }
 
+func (t *Tx) After_commit(fn func()){
+	const operation = "DB transaction after commit"
+	if t.tx == nil {
+		panic(operation+": No active transaction")
+	}
+	if fn == nil {
+		panic(operation+": Nil callback")
+	}
+	t.after_commit = append(t.after_commit, fn)
+}
+
 func (t *Tx) Commit() error {
 	const operation = "DB transaction commit"
 	if t.tx == nil {
@@ -66,7 +78,16 @@ func (t *Tx) Commit() error {
 		t.log("COMMIT")
 	}
 	
-	return t.finish(operation, t.tx.Commit())
+	callbacks := t.after_commit
+	if err := t.finish(operation, t.tx.Commit()); err != nil {
+		return err
+	}
+	
+	for _, fn := range callbacks {
+		fn()
+	}
+	
+	return nil
 }
 
 func (t *Tx) Exec(query sqlc.SQL) (sql.Result, error){
@@ -128,7 +149,9 @@ func (t *Tx) Delete(query sqlc.SQL) (bool, error){
 }
 
 func (t *Tx) finish(operation string, err error) error {
-	t.tx = nil
+	t.tx			= nil
+	t.after_commit	= nil
+	
 	if err == nil {
 		return nil
 	}
