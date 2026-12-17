@@ -1803,6 +1803,145 @@ LIMIT 0,1`
 	}
 }
 
+func Benchmark_select_calc(b *testing.B){
+	for i := 0; i < b.N; i++ {
+		run_select_calc(b)
+	}
+}
+
+func Test_select_calc(t *testing.T){
+	t.Run("add and sub", func(t *testing.T){
+		run_select_calc(t)
+	})
+	
+	t.Run("single term", func(t *testing.T){
+		query := Select_calc(
+			Select("accounting").
+				Select([]string{SELECT_SUM_ZERO+"|amount_account"}),
+		)
+		
+		sql, args, err := query.Compile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		
+		want :=
+`SELECT
+(SELECT IFNULL(SUM(amount_account), 0)
+FROM .accounting)`
+		if sql != want {
+			t.Fatalf("SQL want:\n%s\nSQL got:\n%s", want, sql)
+		}
+		if len(args) != 0 {
+			t.Fatalf("Unexpected args: %v", args)
+		}
+	})
+}
+
+func run_select_calc(tb testing.TB){
+	query := Select_calc(
+		Select("accounting").
+			Select([]string{SELECT_SUM_ZERO+"|amount_account"}).
+			Where(Where().
+				Eq("account_id", 101).
+				Bt("dtime", 1000, 2000),
+			),
+	).Add(
+		Select("accounting").
+			Select([]string{SELECT_SUM_ZERO+"|amount_vatcode"}).
+			Where(Where().
+				Eq("vatcode_account_id", 102).
+				Bt("dtime", 3000, 4000),
+			),
+	).Sub(
+		Select("accounting").
+			Select([]string{SELECT_SUM_ZERO+"|amount"}).
+			Where(Where().
+				Eq("account_offset_id", 103),
+			),
+	)
+	
+	sql, args, err := query.Compile()
+	if err != nil {
+		tb.Fatal(err)
+	}
+	
+	want :=
+`SELECT
+(SELECT IFNULL(SUM(amount_account), 0)
+FROM .accounting
+WHERE account_id=? AND dtime BETWEEN ? AND ?)
++
+(SELECT IFNULL(SUM(amount_vatcode), 0)
+FROM .accounting
+WHERE vatcode_account_id=? AND dtime BETWEEN ? AND ?)
+-
+(SELECT IFNULL(SUM(amount), 0)
+FROM .accounting
+WHERE account_offset_id=?)`
+	
+	if sql != want {
+		tb.Fatalf("SQL want:\n%s\nSQL got:\n%s", want, sql)
+	}
+	
+	want_args := []any{101, 1000, 2000, 102, 3000, 4000, 103}
+	if !slices.Equal(args, want_args) {
+		tb.Fatalf("Args want: %v\nArgs got: %v", want_args, args)
+	}
+	
+	want =
+`SELECT
+(SELECT IFNULL(SUM(amount_account), 0)
+FROM .accounting
+WHERE account_id=101 AND dtime BETWEEN 1000 AND 2000)
++
+(SELECT IFNULL(SUM(amount_vatcode), 0)
+FROM .accounting
+WHERE vatcode_account_id=102 AND dtime BETWEEN 3000 AND 4000)
+-
+(SELECT IFNULL(SUM(amount), 0)
+FROM .accounting
+WHERE account_offset_id=103)`
+	
+	got := SQL_debug(query)
+	if got != want {
+		tb.Fatalf("SQL want:\n%s\nSQL got:\n%s", want, got)
+	}
+}
+
+func Test_select_calc_error(t *testing.T){
+	valid := Select("accounting").
+		Select([]string{SELECT_SUM_ZERO+"|amount_account"})
+		
+	tests := []struct {
+		name	string
+		query	*Select_calc_query
+		want	string
+	}{
+		{"empty", &Select_calc_query{}, "No calculation terms"},
+		{"nil first", Select_calc(nil), "Missing calculation query"},
+		{"nil add", Select_calc(valid).Add(nil), "Missing calculation query"},
+		{"nil sub", Select_calc(valid).Sub(nil), "Missing calculation query"},
+		{"invalid subquery", Select_calc(valid).Add(
+			Select("accounting").
+				Select([]string{SELECT_SUM_ZERO+"|amount"}).
+				Where(Where()),
+		), "Empty WHERE clause"},
+	}
+	
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T){
+			sql, args, err := test.query.Compile()
+			if err == nil || err.Error() != test.want {
+				t.Fatalf("Compile() error = %v, want %q", err, test.want)
+			}
+			if sql != "" || args != nil {
+				t.Fatalf("Compile() returned SQL %q and args %v on error", sql, args)
+			}
+		})
+	}
+}
+
 func Benchmark_insert(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		run_insert(b)
